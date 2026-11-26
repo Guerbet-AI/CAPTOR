@@ -81,20 +81,21 @@ def eval_model(model, test_loader, logit_scale, regions,
     if other_metrics:
         pos_sims = []
         neg_sims = []
-        # On accumule seulement les scores, pas les features !
         total_hits = 0
         total_samples = 0
 
     with torch.inference_mode(), torch.amp.autocast('cuda', dtype=torch.float16):
-        for i_batch, batch in enumerate(test_loader):
-            # Select region
-
+        test_iter = iter(test_loader)
+        for i_batch in range(len(test_loader)):
             if i_region >= len(regions):
                 i_region = 0
             region = regions[i_region]
             i_region += 1
 
             test_loader.dataset.set_region(region)
+
+            batch = next(test_iter)
+
             text = batch["text"][region]
             input_tensor = batch['image'].to(device, non_blocking=True)
             outputs = model(input_tensor, text)
@@ -116,7 +117,6 @@ def eval_model(model, test_loader, logit_scale, regions,
             eval_loss += total_loss.item()
 
             if other_metrics:
-                # Calcul des métriques sur le batch uniquement
                 pos_sims.append(sims.diag().mean().item())
                 if sims.size(0) > 1:
                     neg_sims.append(
@@ -126,10 +126,6 @@ def eval_model(model, test_loader, logit_scale, regions,
                 else:
                     neg_sims.append(0.0)
                 
-                # R@k sur le batch (approximation)
-                # ranks = sims.argsort(dim=1, descending=True)
-                # targets = torch.arange(batch_size_cur, device=device)
-                # hits = (ranks[:, :k] == targets[:, None]).any(dim=1)
                 k_eff = min(k, sims.size(1))
                 topk = sims.topk(k_eff, dim=1).indices
                 targets = torch.arange(batch_size_cur, device=device)
@@ -138,7 +134,6 @@ def eval_model(model, test_loader, logit_scale, regions,
                 total_samples += batch_size_cur
                 del topk, targets, hits
 
-            # Nettoyage explicite
             del image_features, text_features, sims, logits_per_image, logits_per_text
             del ground_truth, total_loss
 
@@ -160,7 +155,7 @@ def eval_model(model, test_loader, logit_scale, regions,
         return eval_loss
     
 
-def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, dir_save_model, exp_name, logit_scale, regions, lr = 5e-5, val_loader=None, best_val_loss=1e6, patience=10):
+def train_model(model, train_loader, nb_epochs, dir_save_model, exp_name, logit_scale, regions, lr = 5e-5, val_loader=None, best_val_loss=1e6, patience=10):
     device = next(model.parameters()).device
 
     path_save_checkpoint = os.path.join(dir_save_model, exp_name)
@@ -188,10 +183,8 @@ def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, d
         eval_losses.append(eval_loss)
         if eval_loss < best_val_loss:
             best_val_loss = float(eval_loss)
-        #     # torch.save(model.state_dict(), path_save_model[:path_save_model.index('.pt')]+'_best.pt')
-
-        #     save_checkpoint(os.path.join(path_save_checkpoint, f'{exp_name}_best.ckpt'), model, optimizer, scheduler=None, scaler=None, epoch=0)
-
+            save_checkpoint(os.path.join(path_save_checkpoint, f'{exp_name}_best.ckpt'), model, optimizer, scheduler=None, scaler=None, epoch=0)
+       
         print(f"Eval losses : {eval_losses}")
         
         cos_pos_list.append(stats['cosine_pos'])
@@ -212,12 +205,15 @@ def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, d
 
 
     nb_without_best = 0
+    model.to(device)
     for epoch in range(start_epoch, nb_epochs):
         epoch_loss = 0.0
         start_time = time.time()
         start_local_time = start_time
         i_region = 0
-        for i_batch, batch in enumerate(train_loader):
+        train_iter = iter(train_loader)
+
+        for i_batch in range(len(train_loader)):
             if i_region >= len(regions):
                 i_region = 0
             region = regions[i_region]
@@ -226,6 +222,9 @@ def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, d
             optimizer.zero_grad()
                 
             loader_dataset.set_region(region)
+            
+            batch = next(train_iter)
+
             text = batch["text"][region]
             input_tensor = batch['image'].to(device)
             outputs = model(
@@ -238,16 +237,11 @@ def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, d
             
             scale = logit_scale.exp()
 
-            # cosine similarity as logits
-            # scalar product between each embedding of image and text --> Cosine simimarity bc the embeddings are normalized
-            # use a temperature to control de distribution concentrations 
-            logits_per_image = scale * image_features @ text_features.t() # images on the rows and text on columns (or the other way around)
-            logits_per_text = logits_per_image.t() # same matrix as logits_per_image but transposed
+            logits_per_image = scale * image_features @ text_features.t() 
+            logits_per_text = logits_per_image.t()
 
-            # only the text and its image are considered a positive pair
-            ground_truth = torch.arange(batch_size_cur,dtype=torch.long,device=device) # vector [0, 1, .., len(batch)-1] : represents the diagonal --> the positive pairs are the same index
+            ground_truth = torch.arange(batch_size_cur,dtype=torch.long,device=device) 
 
-            # cross entropy uses a softmax that transforms the logits in probabilities to be the right pairing
             total_loss = (loss_img(logits_per_image,ground_truth) + loss_txt(logits_per_text,ground_truth))/2
 
             
@@ -256,17 +250,14 @@ def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, d
 
             epoch_loss += total_loss.item()
             
-            print(f"Batch : {i_batch+1}/{len(train_loader)}, 'region : '{regions[i_region]}, batch time : {time.time() - start_local_time:.4f}, epoch time : {time.time() - start_time:.4f}, mean loss : {total_loss/batch_size:.4f}")
+            print(f"Batch : {i_batch+1}/{len(train_loader)}, 'region : '{region}, batch time : {time.time() - start_local_time:.4f}, epoch time : {time.time() - start_time:.4f}, mean loss : {total_loss.item():.4f}")            
             start_local_time = time.time()
-            # torch.cuda.empty_cache()
         
         if epoch % 5 == 0 : 
-            # torch.save(model.state_dict(), path_save_model[:path_save_model.index('.pt')]+f'_{epoch}.pt')
-
             save_checkpoint(os.path.join(path_save_checkpoint, f'{exp_name}_epoch_{epoch}.ckpt'), model, optimizer, scheduler=None, scaler=None, epoch=epoch)
 
-        print(f"Epoch {epoch+1}/{nb_epochs} - Epoch time {time.time() - start_time:.4f} - Mean loss: {epoch_loss/len_train_dataset:.4f}")
-        epoch_losses += [epoch_loss/len_train_dataset]
+        print(f"Epoch {epoch+1}/{nb_epochs} - Epoch time {time.time() - start_time:.4f} - Mean loss: {epoch_loss/len(train_loader):.4f}")
+        epoch_losses += [epoch_loss/len(train_loader)]
 
         print(f'Epoch losses : {epoch_losses}')
         
@@ -275,8 +266,6 @@ def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, d
             eval_losses.append(eval_loss)
             if eval_loss < best_val_loss:
                 best_val_loss = float(eval_loss)
-                # torch.save(model.state_dict(), path_save_model[:path_save_model.index('.pt')]+'_best.pt')
-
                 save_checkpoint(os.path.join(path_save_checkpoint, f'{exp_name}_best.ckpt'), model, optimizer, scheduler=None, scaler=None, epoch=epoch)
 
                 nb_without_best = 0
@@ -300,7 +289,6 @@ def train_model(model, train_loader, len_train_dataset, batch_size, nb_epochs, d
 
             if nb_without_best > patience:
                 print(f'No more patience, left at epoch : {epoch}')
-                # torch.save(model.state_dict(), path_save_model)
                 save_checkpoint(os.path.join(path_save_checkpoint, f'{exp_name}_epoch_{epoch}.ckpt'), model, optimizer, scheduler=None, scaler=None, epoch=epoch)    
                 return model
             

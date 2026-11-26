@@ -73,7 +73,6 @@ def main(images_dir,
             batchsize = batch_size,
             global_dict_crop_centers = global_dict_crop_centers,
             shuffle = True,
-            num_workers = 0,
             force_write_cache = False)
         
         get_image_embedding_merlin_by_region(model, dataloader, device, dir_save_inference, regions=[reg], emb_2048=True)

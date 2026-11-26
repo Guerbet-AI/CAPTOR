@@ -68,7 +68,6 @@ def main(images_dir,
         batchsize = batch_size,
         global_dict_crop_centers = global_dict_crop_centers,
         shuffle = True,
-        num_workers = 0,
         force_write_cache = False)
     
     val_datalist = [{
@@ -83,7 +82,6 @@ def main(images_dir,
         batchsize = batch_size,
         global_dict_crop_centers = global_dict_crop_centers,
         shuffle = True,
-        num_workers = 0,
         force_write_cache = False)
 
     if regions is None:
@@ -95,8 +93,6 @@ def main(images_dir,
     model = train_model(
         model=model, 
         train_loader=train_loader, 
-        len_train_dataset=len(train_datalist), 
-        batch_size=batch_size, 
         nb_epochs=epochs, 
         dir_save_model=dir_save_model, 
         exp_name=exp_name,
