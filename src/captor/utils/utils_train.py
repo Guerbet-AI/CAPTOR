@@ -205,7 +205,7 @@ def train_model(model, train_loader, nb_epochs, dir_save_model, exp_name, logit_
 
 
     nb_without_best = 0
-    model.to(device)
+    model.train()
     for epoch in range(start_epoch, nb_epochs):
         epoch_loss = 0.0
         start_time = time.time()
